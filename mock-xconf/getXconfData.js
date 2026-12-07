@@ -49,6 +49,7 @@ let save_request = false;
 let savedrequest_json = {};
 
 function getResponseFileName(count, prefix = '') {
+  if (typeof count === 'string') return `xconf-${count}.json`;
   if (count === 0) return `${prefix}xconf-cdl-response.json`;
   if (count === 1) return `${prefix}xconf-cdl-invalid-response.json`;
   if (count === 2) return `${prefix}xconf-cdl-invalidpci-response.json`;
@@ -112,6 +113,33 @@ function handleFirmwareFileDownload(req, res) {
     return;
   }
 
+  const legacyRemoteMatch = relativePath.match(
+    /^legacy-remotes\/(two-upgrades|middle-404|middle-curl-failure|capacity)\/([^/]+)$/
+  );
+  if (legacyRemoteMatch) {
+    const [, scenario, firmwareName] = legacyRemoteMatch;
+    const failedMiddleFirmware = 'CD15-10_firmware_3.0.0.0.tgz';
+    if (scenario === 'middle-404' && firmwareName === failedMiddleFirmware) {
+      res.writeHead(404, {'Content-Type': 'text/plain'});
+      res.end('Firmware fixture not found');
+      return;
+    }
+    if (scenario === 'middle-curl-failure' && firmwareName === failedMiddleFirmware) {
+      req.socket.destroy();
+      return;
+    }
+    fs.readFile('/etc/xconf/firmware_test.bin', (err, data) => {
+      if (err) {
+        res.writeHead(500, {'Content-Type': 'text/plain'});
+        res.end('Firmware fixture unavailable');
+        return;
+      }
+      res.writeHead(200, {'Content-Type': 'application/octet-stream'});
+      res.end(data);
+    });
+    return;
+  }
+
   const filePath = path.join('/etc/xconf', relativePath);
   fs.readFile(filePath, (err, data) => {
     if (err) {
@@ -144,6 +172,11 @@ function secureRequestHandler(req, res) {
     if (req.url.startsWith('/firmwareupdate/getperipheralfirmwaredata')) return handleFirmwareData(req, res, queryObject, 5);
     if (req.url.startsWith('/firmwareupdate/get404peripheralfirmwaredata')) return handleFirmwareData(req, res, queryObject, 6);
     if (req.url.startsWith('/firmwareupdate/getcertbundlefirmwaredata')) return handleFirmwareData(req, res, queryObject, 7);
+    if (req.url.startsWith('/firmwareupdate/legacyremotes/two-upgrades')) return handleFirmwareData(req, res, queryObject, 'legacyremotes-two-upgrades');
+    if (req.url.startsWith('/firmwareupdate/legacyremotes/split-product-keys')) return handleFirmwareData(req, res, queryObject, 'legacyremotes-split-product-keys');
+    if (req.url.startsWith('/firmwareupdate/legacyremotes/middle-404')) return handleFirmwareData(req, res, queryObject, 'legacyremotes-middle-404');
+    if (req.url.startsWith('/firmwareupdate/legacyremotes/middle-curl-failure')) return handleFirmwareData(req, res, queryObject, 'legacyremotes-middle-curl-failure');
+    if (req.url.startsWith('/firmwareupdate/legacyremotes/capacity')) return handleFirmwareData(req, res, queryObject, 'legacyremotes-capacity');
 
     if (req.url.startsWith('/firmwareupdate404/getfirmwaredata')) {
       res.writeHead(404); res.end('404 No Content'); return;
