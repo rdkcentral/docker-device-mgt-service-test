@@ -32,7 +32,7 @@ MOCKXCONF_L3_NODE_COUNT = 2
 # Define expected files in each container
 EXPECTED_FILES = {
     "mockxconf": ["/etc/xconf/certs/mock-xconf-server-cert.pem", "/etc/xconf/certs/mock-xconf-server-key.pem"],
-    "native-platform": ["/usr/share/ca-certificates/mock-xconf-root-ca.pem", "/usr/share/ca-certificates/mock-xconf-intermediate-ca.pem", "/usr/local/bin/meminsight"]
+    "native-platform": ["/usr/share/ca-certificates/mock-xconf-root-ca.pem", "/usr/share/ca-certificates/mock-xconf-intermediate-ca.pem", "/usr12/local/bin/meminsight"]
 }
 
 @pytest.fixture(scope="module", params=CONTAINERS)
