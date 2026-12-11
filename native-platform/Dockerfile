@@ -116,6 +116,12 @@ autoreconf --install && \
 ./configure --prefix=/usr/local && make && make install
 RUN rm -rf /opt/common_utilities
 
+COPY meminsight /opt/meminsight
+RUN cd /opt/meminsight && export INSTALL_DIR='/usr/local' && \
+autoreconf -fi && \
+./configure && make && make install
+RUN rm -rf /opt/meminsight
+
 # Mock implementation of RFC provider in target device
 COPY  ./ /opt/containers
 RUN cd /opt/containers/mock-rfc-providers && export INSTALL_DIR='/usr/local' && \
