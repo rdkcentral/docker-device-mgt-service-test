@@ -12,42 +12,12 @@ def _pct(hit, found):
     return f'{hit / found * 100:.1f}%' if found else 'N/A'
 
 
-def _strip_c(code):
-    pattern = r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
-    return re.sub(pattern, ' ', code, flags=re.S)
-
-
-def _c_function_names(path):
-    text = _strip_c(path.read_text(encoding='utf-8', errors='replace'))
-    names, depth, buffer = set(), 0, ''
-    keywords = {'if', 'while', 'for', 'switch', 'else', 'return', 'sizeof', 'do'}
-    for line in text.splitlines():
-        if line.strip().startswith('#'):
-            continue
-        for char in line:
-            if char == '{':
-                if depth == 0:
-                    match = re.search(r'([A-Za-z_]\w*)\s*\([^;{}]*\)\s*$', buffer)
-                    if match and match.group(1) not in keywords:
-                        names.add(match.group(1))
-                    buffer = ''
-                depth += 1
-            elif char == '}':
-                depth -= 1
-                if depth == 0:
-                    buffer = ''
-            elif depth == 0:
-                buffer = '' if char == ';' else buffer + char
-        if depth == 0:
-            buffer += ' '
-    return names
-
-
-def scan_source_functions(src_dir):
+def scan_source_files(src_dir):
     root = Path(src_dir)
     return {
-        path.relative_to(root).as_posix(): _c_function_names(path)
-        for path in sorted(root.rglob('*.c')) if path.is_file()
+        path.relative_to(root).as_posix()
+        for path in sorted(root.rglob('*'))
+        if path.is_file() and path.suffix.lower() in {'.c', '.cc', '.cpp', '.cxx'}
     }
 
 
@@ -74,7 +44,8 @@ def parse_tracefile(path, src_dir, source_names):
             line = raw.rstrip()
             if line.startswith('SF:'):
                 name = _source_name(line[3:], src_dir, source_names)
-                current = {'name': name, 'lh': 0, 'lf': 0, 'hit': set()}
+                current = {'name': name, 'lh': 0, 'lf': 0,
+                           'fnh': None, 'fnf': None}
             elif line == 'end_of_record' and current is not None:
                 name = current['name']
                 if name is not None:
@@ -87,10 +58,10 @@ def parse_tracefile(path, src_dir, source_names):
                     current['lh'] = int(line[3:])
                 elif line.startswith('LF:'):
                     current['lf'] = int(line[3:])
-                elif line.startswith('FNDA:'):
-                    count, _, name = line[5:].partition(',')
-                    if int(count) > 0:
-                        current['hit'].add(name)
+                elif line.startswith('FNH:'):
+                    current['fnh'] = int(line[4:])
+                elif line.startswith('FNF:'):
+                    current['fnf'] = int(line[4:])
     return files
 
 
@@ -108,7 +79,7 @@ def scan_tests(tests_dir):
     root = Path(tests_dir)
     tests = {}
     disabled_functions = disabled_files = 0
-    for path in sorted(root.rglob('test_*.py')):
+    for path in sorted(root.rglob('*.py')):
         if not path.is_file():
             continue
         text = path.read_text(encoding='utf-8', errors='replace')
@@ -117,6 +88,8 @@ def scan_tests(tests_dir):
             r'^\s*@pytest\.mark\.skip\b(?:\([^\n]*\))?[^\n]*\n'
             r'(?:\s*@(?!pytest\.mark\.skip)[^\n]*\n)*\s*(?:async\s+)?def test_', text, re.M))
         commented = len(re.findall(r'^\s*#\s*(?:async\s+)?def test_', text, re.M))
+        if not active + skipped + commented:
+            continue
         tests[path.relative_to(root).as_posix()] = active
         disabled_functions += skipped + commented
         if active == skipped:
@@ -124,15 +97,19 @@ def scan_tests(tests_dir):
     return tests, disabled_functions, disabled_files
 
 
-def build_mapping(features, tests):
+def build_mapping(features, tests, aliases=None):
+    aliases = aliases or {}
     unmatched = set(tests)
     pairs = []
     for feature, scenarios in features.items():
         path = Path(feature)
-        stem = path.stem
-        candidate = path.with_name(
-            (stem if stem.startswith('test_') else 'test_' + stem) + '.py').as_posix()
-        test = candidate if candidate in tests else None
+        candidates = [
+            aliases.get(feature),
+            path.with_suffix('.py').as_posix(),
+            path.with_name(f'test_{path.stem}.py').as_posix(),
+        ]
+        test = next((candidate for candidate in candidates
+                     if candidate in tests), None)
         pairs.append((feature, scenarios, test, tests.get(test, 0)))
         unmatched.discard(test)
     return pairs, {name: tests[name] for name in sorted(unmatched)}
@@ -142,6 +119,7 @@ def load_report_details(path):
     details = json.loads(Path(path).read_text(encoding='utf-8'))
     string_fields = {'component_id', 'source_label', 'test_suite', 'target_coverage'}
     list_fields = {'source_order', 'behavior_detail', 'recommendations', 'infrastructure_notes'}
+    mapping_fields = {'test_aliases'}
     if not isinstance(details, dict):
         raise ValueError('Report details must be a JSON object')
     for key, value in details.items():
@@ -149,6 +127,10 @@ def load_report_details(path):
             continue
         if key in list_fields and isinstance(value, list) and all(
                 isinstance(line, str) for line in value):
+            continue
+        if key in mapping_fields and isinstance(value, dict) and all(
+                isinstance(feature, str) and isinstance(test, str)
+                for feature, test in value.items()):
             continue
         raise ValueError(f'Unknown report details field or invalid value: {key}')
     return details
@@ -162,18 +144,30 @@ def _bar(hit, found, width=20):
 def generate(component, src_dir, features_dir, tests_dir, sources, files,
              features, tests, disabled_functions, disabled_files, details=None):
     details = details or {}
-    pairs, orphan_tests = build_mapping(features, tests)
+    pairs, orphan_tests = build_mapping(features, tests, details.get('test_aliases'))
     orphan_features = [(feature, scenarios) for feature, scenarios, test, _ in pairs
                        if test is None]
     mapped_pairs = [pair for pair in pairs if pair[2] is not None]
-    functions_found = sum(len(names) for names in sources.values())
-    functions_hit = sum(len(names & files.get(name, {}).get('hit', set()))
-                        for name, names in sources.items())
+    function_data_available = bool(files) and all(
+        data['fnh'] is not None and data['fnf'] is not None
+        for data in files.values())
+    functions_found = (sum(data['fnf'] for data in files.values())
+                       if function_data_available else None)
+    functions_hit = (sum(data['fnh'] for data in files.values())
+                     if function_data_available else None)
     lines_hit = sum(data['lh'] for data in files.values())
     lines_found = sum(data['lf'] for data in files.values())
+    function_count_text = str(functions_found) if functions_found is not None else 'N/A'
+    function_hit_text = str(functions_hit) if functions_hit is not None else 'N/A'
+    function_miss_text = (str(functions_found - functions_hit)
+                          if functions_found is not None else 'N/A')
+    function_coverage = (_pct(functions_hit, functions_found)
+                         if functions_found is not None else 'N/A')
+    line_coverage = (f'{_pct(lines_hit, lines_found)} ({lines_hit} of {lines_found} lines)'
+                     if files else 'N/A (LCOV tracefile unavailable)')
     mapped = sum(test is not None for _, _, test, _ in pairs)
     source_label = details.get('source_label', Path(src_dir).as_posix()).rstrip('/\\')
-    source_pattern = source_label + ('/**/*.c' if any('/' in name for name in sources) else '/*.c')
+    source_pattern = source_label + '/**/*.{c,cc,cpp,cxx}'
     lines = [
         f'# {component} L2 Coverage Report', '',
         f'**Generated:** {datetime.date.today().isoformat()}  ',
@@ -184,13 +178,13 @@ def generate(component, src_dir, features_dir, tests_dir, sources, files,
         '---', '',
         '## 1. Executive Summary', '',
         '**L2 Test Coverage**', '', '| Metric | Value |', '|---|:---:|',
-        f'| Source functions found | {functions_found} |',
-        f'| Functions hit | {functions_hit} |',
-        f'| Functions not hit | {functions_found - functions_hit} |',
-        f'| Current functional coverage | {_pct(functions_hit, functions_found)} |',
+        f'| Source functions found (lcov) | {function_count_text} |',
+        f'| Functions hit (lcov) | {function_hit_text} |',
+        f'| Functions not hit (lcov) | {function_miss_text} |',
+        f'| Current functional coverage (lcov) | {function_coverage} |',
         f'| Target L2 functional coverage | {details.get("target_coverage", "~100%")} |', '',
-        '> Function coverage = functions called at least once during the L2 run (lcov `FNDA` > 0),',
-        f'> divided by all function definitions in `{source_pattern}`, including those compiled out by `#if`.', '',
+        '> Function counts and hits use lcov FNF/FNH records from matched source files.',
+        f'> Source discovery includes C and C++ files under `{source_pattern}`; coverage is limited to files recorded by lcov.', '',
         '**L2 Test Summary**', '',
         '| Metric | Value |', '|---|:---:|',
         f'| Feature files | {len(features)} |',
@@ -199,8 +193,8 @@ def generate(component, src_dir, features_dir, tests_dir, sources, files,
         f'| Test functions (`test_*`) | {sum(tests.values())} |',
         f'| Mapped feature/test pairs | {mapped} / {len(features)} |',
         f'| Unmatched test files | {len(orphan_tests)} |',
-        f'| Line coverage (lcov) | {_pct(lines_hit, lines_found)} ({lines_hit} of {lines_found} lines) |', '',
-        '> Function definitions are discovered with a heuristic C source scan.',
+        f'| Line coverage (lcov) | {line_coverage} |', '',
+        '> Function totals are read from lcov rather than inferred from a source-code heuristic.',
         f'> Disabled test functions (skip markers or commented definitions): {disabled_functions};',
         f'> files with no enabled test functions: {disabled_files}.',
         '> Test counts include skipped definitions and are not pass/fail results. Skip counts are',
@@ -217,7 +211,8 @@ def generate(component, src_dir, features_dir, tests_dir, sources, files,
               f'**{sum(pair[3] for pair in mapped_pairs)}** | |', '',
               '> PASS means the test-definition count meets the scenario count, not that tests passed.',
               '> Matching uses the same relative directory and feature stem, with an optional',
-              '> test_ prefix. Scenario Outline rows and parametrized cases are not expanded.', '']
+              '> test_ prefix and explicit aliases for renamed test modules. Scenario Outline rows',
+              '> and parametrized cases are not expanded.', '']
     over_pairs = [pair for pair in mapped_pairs if pair[3] > pair[1]]
     lines += ['### 2.2 Tests Exceeding Scenario Count', '',
               '> Extra functions can include setup/teardown split more granularly than feature scenarios.', '',
@@ -235,19 +230,20 @@ def generate(component, src_dir, features_dir, tests_dir, sources, files,
         lines.append(f'| `{feature}` | {scenarios} | **Missing test file** |')
     lines += ['', '---', '', '## 3. Source Module Coverage (lcov)', '',
               '| Module | Lines | Functions | Coverage Bar |', '|---|:---:|:---:|---|']
-    source_order = list(dict.fromkeys(details.get('source_order', []) + sorted(sources)))
-    for name in source_order:
-        if name not in sources:
-            continue
-        functions = sources[name]
-        data = files.get(name)
-        if data is None:
-            lines.append(f'| `{name}` | \u2014 | \u2014 | no data |')
-        else:
-            hit = len(functions & data['hit'])
-            lines.append(f'| `{name}` | {_pct(data["lh"], data["lf"])} '
-                         f'({data["lh"]}/{data["lf"]}) | {_pct(hit, len(functions))} '
-                         f'({hit}/{len(functions)}) | `{_bar(data["lh"], data["lf"])}` |')
+    if not files:
+        lines.append('| Not available | \u2014 | \u2014 | LCOV tracefile unavailable |')
+    else:
+        source_order = list(dict.fromkeys(details.get('source_order', []) + sorted(sources)))
+        for name in source_order:
+            if name not in sources:
+                continue
+            data = files.get(name)
+            if data is None or data['fnh'] is None or data['fnf'] is None:
+                lines.append(f'| `{name}` | \u2014 | \u2014 | no data |')
+            else:
+                lines.append(f'| `{name}` | {_pct(data["lh"], data["lf"])} '
+                             f'({data["lh"]}/{data["lf"]}) | {_pct(data["fnh"], data["fnf"])} '
+                             f'({data["fnh"]}/{data["fnf"]}) | `{_bar(data["lh"], data["lf"])}` |')
     lines += ['', '> Only trace records matched to source files in this module contribute to line coverage.',
               '> Ambiguous source paths are excluded; keep source-relative paths in the tracefile.',
               '', '---', '', '## 4. Per-Behavior Coverage Detail', '',
@@ -284,7 +280,8 @@ def generate(component, src_dir, features_dir, tests_dir, sources, files,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--tracefile', required=True, type=Path)
+    parser.add_argument('--tracefile', type=Path,
+                        help='lcov tracefile; omit when source coverage data is unavailable')
     parser.add_argument('--src-dir', required=True, type=Path)
     parser.add_argument('--features-dir', required=True, type=Path)
     parser.add_argument('--tests-dir', required=True, type=Path)
@@ -298,8 +295,9 @@ def main():
             parser.error(f'Not a directory: {getattr(args, name)}')
     try:
         details = load_report_details(args.report_details) if args.report_details else None
-        sources = scan_source_functions(args.src_dir)
-        files = parse_tracefile(args.tracefile, args.src_dir, sources)
+        sources = scan_source_files(args.src_dir)
+        files = (parse_tracefile(args.tracefile, args.src_dir, sources)
+                 if args.tracefile else {})
         features = scan_features(args.features_dir)
         tests, disabled_functions, disabled_files = scan_tests(args.tests_dir)
         report = generate(
