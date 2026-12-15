@@ -159,10 +159,11 @@ def generate(component, src_dir, features_dir, tests_dir, sources, files,
     lines_found = sum(data['lf'] for data in files.values())
     function_count_text = str(functions_found) if functions_found is not None else 'N/A'
     function_hit_text = str(functions_hit) if functions_hit is not None else 'N/A'
-    function_miss_text = (str(functions_found - functions_hit)
-                          if functions_found is not None else 'N/A')
-    function_coverage = (_pct(functions_hit, functions_found)
-                         if functions_found is not None else 'N/A')
+    if functions_found is not None and functions_hit is not None:
+        function_miss_text = str(functions_found - functions_hit)
+        function_coverage = _pct(functions_hit, functions_found)
+    else:
+        function_miss_text = function_coverage = 'N/A'
     line_coverage = (f'{_pct(lines_hit, lines_found)} ({lines_hit} of {lines_found} lines)'
                      if files else 'N/A (LCOV tracefile unavailable)')
     mapped = sum(test is not None for _, _, test, _ in pairs)
@@ -238,12 +239,16 @@ def generate(component, src_dir, features_dir, tests_dir, sources, files,
             if name not in sources:
                 continue
             data = files.get(name)
-            if data is None or data['fnh'] is None or data['fnf'] is None:
+            if data is None:
                 lines.append(f'| `{name}` | \u2014 | \u2014 | no data |')
             else:
+                function_text = 'N/A'
+                if data['fnh'] is not None and data['fnf'] is not None:
+                    function_text = (f'{_pct(data["fnh"], data["fnf"])} '
+                                     f'({data["fnh"]}/{data["fnf"]})')
                 lines.append(f'| `{name}` | {_pct(data["lh"], data["lf"])} '
-                             f'({data["lh"]}/{data["lf"]}) | {_pct(data["fnh"], data["fnf"])} '
-                             f'({data["fnh"]}/{data["fnf"]}) | `{_bar(data["lh"], data["lf"])}` |')
+                             f'({data["lh"]}/{data["lf"]}) | {function_text} | '
+                             f'`{_bar(data["lh"], data["lf"])}` |')
     lines += ['', '> Only trace records matched to source files in this module contribute to line coverage.',
               '> Ambiguous source paths are excluded; keep source-relative paths in the tracefile.',
               '', '---', '', '## 4. Per-Behavior Coverage Detail', '',
