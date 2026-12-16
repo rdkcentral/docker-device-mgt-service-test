@@ -52,6 +52,11 @@ COPY xconf-cdl-delaydwnl-response.json /etc/xconf/xconf-cdl-delaydwnl-response.j
 COPY xconf-cdl-reboottrue-response.json /etc/xconf/xconf-cdl-reboottrue-response.json
 COPY xconf-peripheralcdl-response.json /etc/xconf/xconf-peripheralcdl-response.json
 COPY xconf-peripheralcdl-404response.json /etc/xconf/xconf-peripheralcdl-404response.json
+COPY xconf-legacyremotes-two-upgrades.json /etc/xconf/xconf-legacyremotes-two-upgrades.json
+COPY xconf-legacyremotes-split-product-keys.json /etc/xconf/xconf-legacyremotes-split-product-keys.json
+COPY xconf-legacyremotes-middle-404.json /etc/xconf/xconf-legacyremotes-middle-404.json
+COPY xconf-legacyremotes-middle-curl-failure.json /etc/xconf/xconf-legacyremotes-middle-curl-failure.json
+COPY xconf-legacyremotes-capacity.json /etc/xconf/xconf-legacyremotes-capacity.json
 COPY xconf-certbundle-response.json /etc/xconf/xconf-certbundle-response.json
 COPY xconf-rfc-response.json /etc/xconf/xconf-rfc-response.json
 COPY DCDN_xconf-*.json /etc/xconf/DCDN/
